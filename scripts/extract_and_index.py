@@ -1,3 +1,4 @@
+
 import csv
 import io
 import json
@@ -92,7 +93,7 @@ def main():
         print("uploads/ ফোল্ডার পাওয়া যায়নি।")
         return
 
-    zip_files = sorted(UPLOAD_DIR.glob("*.zip"))
+    zip_files = sorted(p for p in UPLOAD_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".zip")
     if not zip_files:
         print("uploads/ ফোল্ডারে কোনো ZIP ফাইল পাওয়া যায়নি।")
         return
