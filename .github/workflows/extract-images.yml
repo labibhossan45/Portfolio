@@ -1,0 +1,50 @@
+name: Auto Extract ZIP & Generate Image Links
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'uploads/**.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: extract-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extract-and-index:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow for format verification
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Extract ZIPs and generate index files
+        run: python scripts/extract_and_index.py
+
+      - name: Commit and push extracted images and index
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.quotepath false
+          git add extracted/ index.csv index.json INDEX.md
+          if git diff --staged --quiet; then
+            echo "কোনো নতুন পরিবর্তন পাওয়া যায়নি।"
+          else
+            git commit -m "Extract images and update direct URL index [skip ci]"
+            git push
+          fi
