@@ -1,15 +1,13 @@
-
 import csv
 import io
 import json
 import os
-import shutil
+import sys
 import urllib.parse
 import zipfile
 from pathlib import Path
 from PIL import Image
 
-UPLOAD_DIR = Path("uploads")
 OUTPUT_DIR = Path("extracted")
 IMAGE_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".webp", ".gif",
@@ -43,12 +41,6 @@ def detect_format(data: bytes, ext: str) -> tuple[str, str]:
         return ext.lstrip(".").upper() or "UNKNOWN", "N/A"
 
 
-def safe_extract_file(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest_path: Path):
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    with zf.open(info, "r") as src, open(dest_path, "wb") as dst:
-        shutil.copyfileobj(src, dst)
-
-
 def process_nested_zip(zip_bytes: bytes, category_name: str, records: list):
     category_dir = OUTPUT_DIR / category_name
     category_dir.mkdir(parents=True, exist_ok=True)
@@ -62,7 +54,6 @@ def process_nested_zip(zip_bytes: bytes, category_name: str, records: list):
             if ext not in IMAGE_EXTENSIONS:
                 continue
 
-            # Path traversal সুরক্ষা ও আসল ফাইলনাম বজায় রাখা
             rel_inner = Path(*[p for p in Path(info.filename).parts if p not in ("", ".", "..")])
             target_file = category_dir / rel_inner
 
@@ -74,7 +65,6 @@ def process_nested_zip(zip_bytes: bytes, category_name: str, records: list):
             fmt, res = detect_format(data, ext)
             rel_repo_path = target_file.as_posix()
             encoded_path = urllib.parse.quote(rel_repo_path, safe="/")
-            direct_url = f"{RAW_BASE}/{encoded_path}"
 
             records.append({
                 "category_folder": category_name,
@@ -84,24 +74,39 @@ def process_nested_zip(zip_bytes: bytes, category_name: str, records: list):
                 "verified_format": fmt,
                 "resolution": res,
                 "size_kb": round(len(data) / 1024, 2),
-                "direct_image_url": direct_url,
+                "direct_image_url": f"{RAW_BASE}/{encoded_path}",
             })
 
 
-def main():
-    if not UPLOAD_DIR.exists():
-        print("uploads/ ফোল্ডার পাওয়া যায়নি।")
-        return
+def find_all_zips() -> list[Path]:
+    zips = []
+    # Root (.) এবং uploads/ ফোল্ডার—উভয় জায়গায় .zip খুঁজবে
+    search_dirs = [Path("."), Path("uploads")]
+    for d in search_dirs:
+        if d.exists() and d.is_dir():
+            for p in d.iterdir():
+                if p.is_file() and p.suffix.lower() == ".zip":
+                    zips.append(p)
+    return sorted(set(zips))
 
-    zip_files = sorted(p for p in UPLOAD_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".zip")
+
+def main():
+    zip_files = find_all_zips()
+    print(f"Found ZIP files: {[str(z) for z in zip_files]}")
+
     if not zip_files:
-        print("uploads/ ফোল্ডারে কোনো ZIP ফাইল পাওয়া যায়নি।")
-        return
+        print("ERROR: Root বা uploads/ কোনো ফোল্ডারেই .zip ফাইল পাওয়া যায়নি!")
+        print("Current root files:", [p.name for p in Path(".").iterdir()])
+        sys.exit(1)
 
     records = []
 
     for main_zip in zip_files:
-        print(f"Processing main archive: {main_zip.name}")
+        print(f"Processing: {main_zip} (Size: {main_zip.stat().st_size} bytes)")
+        if not zipfile.is_zipfile(main_zip):
+            print(f"ERROR: {main_zip} সঠিক ZIP ফাইল নয় (Git LFS বা আপলোড সমস্যা হতে পারে)।")
+            sys.exit(1)
+
         with zipfile.ZipFile(main_zip, "r") as zf:
             for info in zf.infolist():
                 if info.is_dir() or is_junk(info.filename):
@@ -110,14 +115,12 @@ def main():
                 inner_path = Path(info.filename)
                 ext = inner_path.suffix.lower()
 
-                # যদি ভেতরে নেস্টেড ZIP থাকে
                 if ext == ".zip":
                     category_name = inner_path.stem
                     print(f"  -> Extracting nested ZIP: {inner_path.name} -> {OUTPUT_DIR / category_name}/")
                     nested_bytes = zf.read(info.filename)
                     process_nested_zip(nested_bytes, category_name, records)
 
-                # যদি মূল ZIP-এর ভেতরে সরাসরি কোনো ছবি থাকে
                 elif ext in IMAGE_EXTENSIONS:
                     category_name = main_zip.stem
                     rel_inner = Path(*[p for p in inner_path.parts if p not in ("", ".", "..")])
@@ -141,29 +144,29 @@ def main():
                         "direct_image_url": f"{RAW_BASE}/{encoded_path}",
                     })
 
-    # ১. index.csv তৈরি
-    if records:
-        with open("index.csv", "w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.DictWriter(f, fieldnames=list(records[0].keys()))
-            writer.writeheader()
-            writer.writerows(records)
+    if not records:
+        print("ERROR: ZIP ফাইলের ভেতর কোনো ছবি পাওয়া যায়নি!")
+        sys.exit(1)
 
-        # ২. index.json তৈরি
-        with open("index.json", "w", encoding="utf-8") as f:
-            json.dump(records, f, indent=2, ensure_ascii=False)
+    with open("index.csv", "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=list(records[0].keys()))
+        writer.writeheader()
+        writer.writerows(records)
 
-        # ৩. INDEX.md তৈরি (GitHub-এ সরাসরি ক্লিকেবল প্রিভিউর জন্য)
-        with open("INDEX.md", "w", encoding="utf-8") as f:
-            f.write(f"# Extracted Image Index (মোট ছবি: {len(records)})\n\n")
-            f.write("| Category Folder | Image Name | Format | Resolution | Folder Path | Direct Image URL |\n")
-            f.write("| :--- | :--- | :---: | :---: | :--- | :--- |\n")
-            for r in records:
-                f.write(
-                    f"| `{r['category_folder']}` | `{r['image_name']}` | {r['verified_format']} | "
-                    f"{r['resolution']} | `{r['folder_path']}` | [Direct Link]({r['direct_image_url']}) |\n"
-                )
+    with open("index.json", "w", encoding="utf-8") as f:
+        json.dump(records, f, indent=2, ensure_ascii=False)
 
-    print(f"সম্পন্ন! মোট {len(records)}টি ছবি এক্সট্র্যাক্ট ও ইনডেক্স করা হয়েছে।")
+    with open("INDEX.md", "w", encoding="utf-8") as f:
+        f.write(f"# Extracted Image Index (মোট ছবি: {len(records)})\n\n")
+        f.write("| Category Folder | Image Name | Format | Resolution | Folder Path | Direct Image URL |\n")
+        f.write("| :--- | :--- | :---: | :---: | :--- | :--- |\n")
+        for r in records:
+            f.write(
+                f"| `{r['category_folder']}` | `{r['image_name']}` | {r['verified_format']} | "
+                f"{r['resolution']} | `{r['folder_path']}` | [Direct Link]({r['direct_image_url']}) |\n"
+            )
+
+    print(f"SUCCESS: মোট {len(records)}টি ছবি এক্সট্র্যাক্ট ও ইনডেক্স করা হয়েছে।")
 
 
 if __name__ == "__main__":
