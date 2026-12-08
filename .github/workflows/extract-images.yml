@@ -5,7 +5,8 @@ on:
     branches:
       - main
     paths:
-      - 'uploads/**.zip'
+      - '**.zip'
+      - '**.ZIP'
   workflow_dispatch:
 
 permissions:
@@ -38,10 +39,6 @@ jobs:
 
       - name: Commit and push extracted images and index
         run: |
-          if [ ! -d "extracted" ]; then
-            echo "কোনো ছবি এক্সট্র্যাক্ট হয়নি (uploads/ ফোল্ডারে সঠিক ZIP ফাইল আছে কি না দেখুন)।"
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config core.quotepath false
